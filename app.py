@@ -1,5 +1,6 @@
 import re
 import random
+import requests
 import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta
@@ -345,11 +346,89 @@ def generate_mock_data():
     return pd.DataFrame(tasks)
 
 # ----------------------------------------------------
+# 3.5. CLICKUP API INTEGRATION
+# ----------------------------------------------------
+def fetch_clickup_data():
+    """
+    Fetches tasks from ClickUp API. Falls back to mock data if credentials are not set.
+    """
+    if "CLICKUP_TOKEN" not in st.secrets or "LIST_ID" not in st.secrets:
+        st.warning(
+            "⚠️ **Configuración de ClickUp Incompleta**: No se detectaron las credenciales en los secrets de Streamlit. "
+            "Cargando datos simulados (Mock Data) de respaldo."
+        )
+        return generate_mock_data()
+        
+    token = st.secrets["CLICKUP_TOKEN"]
+    list_id = st.secrets["LIST_ID"]
+    
+    url = f"https://api.clickup.com/api/v2/list/{list_id}/task?include_closed=true"
+    headers = {
+        "Authorization": token,
+        "Content-Type": "application/json"
+    }
+    
+    try:
+        response = requests.get(url, headers=headers, timeout=10)
+        if response.status_code != 200:
+            st.error(f"❌ Error al consultar ClickUp API ({response.status_code}): {response.text}")
+            st.info("Cargando datos simulados de respaldo...")
+            return generate_mock_data()
+            
+        data = response.json()
+        tasks = []
+        
+        for item in data.get("tasks", []):
+            assignees = item.get("assignees", [])
+            assignee_name = assignees[0].get("username") if assignees else "Sin Asignar"
+            
+            created_ms = item.get("date_created")
+            closed_ms = item.get("date_closed")
+            start_ms = item.get("start_date")
+            
+            created_at = datetime.fromtimestamp(float(created_ms) / 1000.0) if created_ms else None
+            closed_at = datetime.fromtimestamp(float(closed_ms) / 1000.0) if closed_ms else None
+            doing_at = datetime.fromtimestamp(float(start_ms) / 1000.0) if start_ms else created_at
+            
+            # Determine team from tags
+            tags = [t.get("name", "").lower() for t in item.get("tags", [])]
+            
+            if any(tag in ["audiovisual", "av"] for tag in tags):
+                team = "Audiovisual"
+            elif any(tag in ["front", "desarrollo", "dev"] for tag in tags):
+                team = "Front / Desarrollo"
+            else:
+                team = "Diseño / Brand"
+                
+            tasks.append({
+                "task_id": item.get("id"),
+                "task_name": item.get("name"),
+                "assignee": assignee_name,
+                "status": item.get("status", {}).get("status", "Open").title(),
+                "team": team,
+                "created_at": created_at,
+                "doing_at": doing_at,
+                "closed_at": closed_at,
+                "description": item.get("description", "")
+            })
+            
+        if not tasks:
+            st.info("La lista seleccionada de ClickUp no contiene tareas. Cargando datos simulados de respaldo...")
+            return generate_mock_data()
+            
+        return pd.DataFrame(tasks)
+        
+    except Exception as e:
+        st.error(f"❌ Ocurrió un problema de conexión: {str(e)}")
+        st.info("Cargando datos simulados de respaldo...")
+        return generate_mock_data()
+
+# ----------------------------------------------------
 # 4. DATA PROCESSING
 # ----------------------------------------------------
 # Populate session state with data
 if 'raw_df' not in st.session_state:
-    st.session_state.raw_df = generate_mock_data()
+    st.session_state.raw_df = fetch_clickup_data()
 
 # Process descriptions to add parsed columns
 @st.cache_data
@@ -397,13 +476,13 @@ with st.sidebar:
     
     # Reload button
     st.markdown("---")
-    st.markdown("### Controles de Simulación")
-    if st.button("🔄 Regenerar Datos Simulados", use_container_width=True):
+    st.markdown("### Controles de ClickUp")
+    if st.button("🔄 Sincronizar Datos de ClickUp", use_container_width=True):
         st.cache_data.clear()
-        st.session_state.raw_df = generate_mock_data()
+        st.session_state.raw_df = fetch_clickup_data()
         st.rerun()
         
-    st.caption("Nota: La regeneración recrea nuevas métricas y tiempos de ciclo aleatorios para simular el avance del sprint.")
+    st.caption("Nota: La sincronización descarga las tareas actuales desde ClickUp e interpreta las métricas en tiempo real.")
 
 # Filter dataset globally by Selected Statuses
 df_filtered = df_parsed[df_parsed['status'].isin(selected_status)]
